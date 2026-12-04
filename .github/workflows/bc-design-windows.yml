@@ -1,0 +1,122 @@
+name: BC Design Windows CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bc-design-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  source-tests:
+    name: Architecture and source regression tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '10'
+          run_install: false
+      - name: Install locked Expo dependencies for native export tests
+        run: pnpm --dir expo-app install --frozen-lockfile
+      - name: Validate architecture
+        run: node scripts/validate-architecture.mjs
+      - name: Run non-browser regression suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          count=0
+          for test in *.test.cjs; do
+            [[ "$test" == *.browser.test.cjs ]] && continue
+            echo "::group::$test"
+            node "$test"
+            echo "::endgroup::"
+            count=$((count+1))
+          done
+          test "$count" -gt 0
+          echo "Passed $count source test files"
+      - name: Test desktop asset and protocol boundaries
+        run: node desktop-app/paths.test.cjs
+
+  windows-package:
+    name: Windows ARM64 and x64 package and smoke test
+    needs: source-tests
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '10'
+          run_install: false
+      - name: Install locked desktop dependencies
+        working-directory: desktop-app
+        run: pnpm install --frozen-lockfile
+      - name: Build combined ARM64 and x64 NSIS installer (no publishing)
+        working-directory: desktop-app
+        run: pnpm run build:win
+      - name: Verify both executable architectures, ASAR files and installer hash
+        working-directory: desktop-app
+        run: node verify-package.cjs
+      - name: Install isolated Playwright smoke-test dependency
+        run: |
+          $smoke = Join-Path $env:RUNNER_TEMP 'bc-design-smoke'
+          npm install --prefix "$smoke" --no-save --ignore-scripts playwright@1.56.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "BC_PLAYWRIGHT_MODULE=$(Join-Path $smoke 'node_modules/playwright')" >> $env:GITHUB_ENV
+      - name: Launch packaged x64 app using isolated test profile
+        working-directory: desktop-app
+        run: |
+          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+          $env:BC_DESIGN_TEST_EXE = Join-Path (Get-Location) "$($pkg.build.directories.output)/win-unpacked/BC Design.exe"
+          $env:BC_DESIGN_TEST_LABEL = 'ci-x64'
+          node desktop.test.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Write SHA-256 checksum
+        working-directory: desktop-app
+        run: |
+          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+          $installer = Join-Path $pkg.build.directories.output "BC-Design-Setup-$($pkg.version).exe"
+          $hash = (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant()
+          "$hash  $(Split-Path $installer -Leaf)" | Set-Content -Encoding ascii "$installer.sha256"
+      - name: Upload tested build candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: BC-Design-Windows-${{ github.sha }}
+          path: |
+            desktop-app/release/**/BC-Design-Setup-*.exe
+            desktop-app/release/**/BC-Design-Setup-*.exe.sha256
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: BC-Design-test-evidence-${{ github.sha }}
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 14
