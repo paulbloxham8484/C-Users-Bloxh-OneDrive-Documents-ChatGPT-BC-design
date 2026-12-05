@@ -34,6 +34,13 @@ jobs:
         run: pnpm --dir expo-app install --frozen-lockfile
       - name: Validate architecture
         run: node scripts/validate-architecture.mjs
+      - name: Install isolated jsdom regression-test dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+          dom="$RUNNER_TEMP/bc-design-dom"
+          npm install --prefix "$dom" --no-save --ignore-scripts --no-audit --no-fund jsdom@26.1.0
+          echo "BC_JSDOM_MODULE=$dom/node_modules/jsdom" >> "$GITHUB_ENV"
       - name: Run non-browser regression suites
         shell: bash
         run: |
