@@ -80,15 +80,41 @@ jobs:
         with:
           version: '10'
           run_install: false
+      - name: Stage source in a short physical Windows path
+        run: |
+          $root = Join-Path ([System.IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE)) "bc-design-ci-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          if (Test-Path -LiteralPath $root) { throw "Short build path already exists: $root" }
+          New-Item -ItemType Directory -Path $root | Out-Null
+          robocopy $env:GITHUB_WORKSPACE $root /E /XD .git /R:2 /W:1 /NFL /NDL /NJH /NJS /NP
+          if ($LASTEXITCODE -ge 8) { throw "Source staging failed: robocopy exit $LASTEXITCODE" }
+          $global:LASTEXITCODE = 0
+          if (!(Test-Path (Join-Path $root 'desktop-app/package.json'))) { throw 'Staged desktop source missing' }
+          "BC_BUILD_ROOT=$root" >> $env:GITHUB_ENV
+          Write-Host "Short physical build root: $root"
       - name: Install locked desktop dependencies
-        working-directory: desktop-app
-        run: pnpm install --frozen-lockfile
+        run: |
+          Set-Location (Join-Path $env:BC_BUILD_ROOT 'desktop-app')
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify NSIS include dependency and path length
+        run: |
+          Set-Location (Join-Path $env:BC_BUILD_ROOT 'desktop-app')
+          $candidates = @(Get-ChildItem -LiteralPath 'node_modules/.pnpm' -Directory -Filter 'app-builder-lib@*' | ForEach-Object { Join-Path $_.FullName 'node_modules/app-builder-lib/templates/nsis/include/StdUtils.nsh' } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+          if ($candidates.Count -ne 1) { throw "Expected one StdUtils.nsh include, found $($candidates.Count)" }
+          $include = Get-Item -LiteralPath $candidates[0]
+          if ($include.FullName.Length -ge 240 -or $include.Length -eq 0) { throw "Invalid NSIS include: $($include.FullName)" }
+          Get-Content -LiteralPath $include.FullName -TotalCount 1 | Out-Null
+          Write-Host "NSIS include verified: $($include.FullName) ($($include.FullName.Length) characters, $($include.Length) bytes)"
       - name: Build combined ARM64 and x64 NSIS installer (no publishing)
-        working-directory: desktop-app
-        run: pnpm run build:win
+        run: |
+          Set-Location (Join-Path $env:BC_BUILD_ROOT 'desktop-app')
+          pnpm run build:win
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify both executable architectures, ASAR files and installer hash
-        working-directory: desktop-app
-        run: node verify-package.cjs
+        run: |
+          Set-Location (Join-Path $env:BC_BUILD_ROOT 'desktop-app')
+          node verify-package.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install isolated Playwright smoke-test dependency
         run: |
           $smoke = Join-Path $env:RUNNER_TEMP 'bc-design-smoke'
@@ -96,16 +122,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "BC_PLAYWRIGHT_MODULE=$(Join-Path $smoke 'node_modules/playwright')" >> $env:GITHUB_ENV
       - name: Launch packaged x64 app using isolated test profile
-        working-directory: desktop-app
         run: |
+          Set-Location (Join-Path $env:BC_BUILD_ROOT 'desktop-app')
           $pkg = Get-Content package.json -Raw | ConvertFrom-Json
           $env:BC_DESIGN_TEST_EXE = Join-Path (Get-Location) "$($pkg.build.directories.output)/win-unpacked/BC Design.exe"
           $env:BC_DESIGN_TEST_LABEL = 'ci-x64'
           node desktop.test.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Write SHA-256 checksum
-        working-directory: desktop-app
         run: |
+          Set-Location (Join-Path $env:BC_BUILD_ROOT 'desktop-app')
           $pkg = Get-Content package.json -Raw | ConvertFrom-Json
           $installer = Join-Path $pkg.build.directories.output "BC-Design-Setup-$($pkg.version).exe"
           $hash = (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant()
@@ -115,15 +141,15 @@ jobs:
         with:
           name: BC-Design-Windows-${{ github.sha }}
           path: |
-            desktop-app/release/**/BC-Design-Setup-*.exe
-            desktop-app/release/**/BC-Design-Setup-*.exe.sha256
+            ${{ env.BC_BUILD_ROOT }}/desktop-app/release/**/BC-Design-Setup-*.exe
+            ${{ env.BC_BUILD_ROOT }}/desktop-app/release/**/BC-Design-Setup-*.exe.sha256
           if-no-files-found: error
           retention-days: 14
       - name: Upload test evidence
-        if: always()
+        if: always() && env.BC_BUILD_ROOT != ''
         uses: actions/upload-artifact@v4
         with:
           name: BC-Design-test-evidence-${{ github.sha }}
-          path: test-results/
+          path: ${{ env.BC_BUILD_ROOT }}/test-results/
           if-no-files-found: ignore
           retention-days: 14
