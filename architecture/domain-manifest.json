@@ -5,7 +5,7 @@
   "domains": {
     "shell": {
       "purpose": "Owns application state, orchestration, persistence, input handling and rendering coordination.",
-      "files": ["app.js", "domain-registry.js", "workspace-ui.js", "rendered-drawings.js", "pdf-jspdf.js", "pdf-svg2pdf.js", "pdf-fonts.js", "vector-pdf.js"]
+      "files": ["app.js", "domain-registry.js", "workspace-ui.js", "rendered-drawings.js", "pdf-jspdf.js", "pdf-svg2pdf.js", "pdf-fonts.js", "vector-pdf.js", "project-recovery.js"]
     },
     "building": {
       "purpose": "Owns building geometry and building-specific coordination records.",
